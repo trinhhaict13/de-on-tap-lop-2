@@ -523,7 +523,12 @@
       const card = document.querySelector('.audio-dock-card');
       const toggleBtn = document.getElementById('dock-collapse-toggle');
       if (card) card.classList.toggle('compact', state.audioDockCollapsed);
-      if (toggleBtn) toggleBtn.textContent = state.audioDockCollapsed ? 'Mở thanh nghe ▾' : 'Thu gọn ▴';
+      if (toggleBtn) {
+        toggleBtn.innerHTML = `
+          <span class="lbl-desktop">${state.audioDockCollapsed ? 'Mở thanh nghe ▾' : 'Thu gọn ▴'}</span>
+          <span class="lbl-mobile">${state.audioDockCollapsed ? 'Nghe ▾' : 'Ẩn ▴'}</span>
+        `;
+      }
     }
   }, { passive: true });
 
@@ -543,9 +548,10 @@
         <div class="audio-dock-card ${state.audioPlaying ? 'is-playing' : ''} ${state.audioDockCollapsed ? 'compact' : ''}">
           <div class="audio-dock-top">
             <div class="audio-part-tabs">
-              ${audios.map((a) => `
+              ${audios.map((a, idx) => `
                 <button type="button" class="audio-part-btn ${a.id === activeTrack.id ? 'active' : ''}" data-pick-audio="${a.id}">
-                  ${escapeHtml(a.partLabel)}
+                  <span class="lbl-desktop">${escapeHtml(a.partLabel)}</span>
+                  <span class="lbl-mobile">🎧 Nghe ${idx + 1}</span>
                 </button>
               `).join('')}
             </div>
@@ -555,36 +561,39 @@
                 ⏱ <span id="live-exam-timer">${formatDuration(state.examSession.elapsedSec)}</span>
               </div>
               <button type="button" class="dock-collapse-btn" id="dock-collapse-toggle">
-                ${state.audioDockCollapsed ? 'Mở thanh nghe ▾' : 'Thu gọn ▴'}
+                <span class="lbl-desktop">${state.audioDockCollapsed ? 'Mở thanh nghe ▾' : 'Thu gọn ▴'}</span>
+                <span class="lbl-mobile">${state.audioDockCollapsed ? 'Nghe ▾' : 'Ẩn ▴'}</span>
               </button>
             </div>
           </div>
 
           <div class="audio-dock-controls">
-            <button type="button" class="btn-play-giant" id="dock-play-btn">
-              ${state.audioPlaying ? '⏸ DỪNG NGAY' : '▶ BẤM NGHE'}
-            </button>
+            <div class="audio-btns-line">
+              <button type="button" class="btn-play-giant" id="dock-play-btn">
+                ${state.audioPlaying ? '⏸ DỪNG NGAY' : '▶ BẤM NGHE'}
+              </button>
 
-            <button type="button" class="btn-audio-step" id="dock-rewind-btn" title="Tua lại 5 giây">
-              ⏪ -5s
-            </button>
+              <button type="button" class="btn-audio-step" id="dock-rewind-btn" title="Tua lại 5 giây">
+                ⏪ -5s
+              </button>
 
-            <button type="button" class="btn-audio-step" id="dock-forward-btn" title="Tua tới 5 giây">
-              ⏩ +5s
-            </button>
+              <button type="button" class="btn-audio-step" id="dock-forward-btn" title="Tua tới 5 giây">
+                ⏩ +5s
+              </button>
 
-            <button type="button" class="btn-audio-step" id="dock-restart-btn" title="Nghe lại từ đầu">
-              🔄 Từ đầu
-            </button>
+              <button type="button" class="btn-audio-step" id="dock-restart-btn" title="Nghe lại từ đầu">
+                🔄 <span class="lbl-desktop">Từ đầu</span>
+              </button>
+
+              <button type="button" class="btn-audio-step ${state.audioSlow ? 'speed-slow' : ''}" id="dock-speed-btn" title="Chỉnh tốc độ đọc chậm hơn để dễ nghe">
+                ${state.audioSlow ? '🐢 0.85x' : '🐇 1x'}
+              </button>
+            </div>
 
             <div class="audio-progress-wrap">
               <input type="range" class="audio-seek-slider" id="dock-seek-slider" min="0" max="${Math.max(10, Math.floor(state.audioDuration * 10))}" value="${Math.floor(state.audioCurrentTime * 10)}" />
               <span class="audio-time-text" id="dock-time-txt">${formatAudioTime(state.audioCurrentTime)} / ${formatAudioTime(state.audioDuration)}</span>
             </div>
-
-            <button type="button" class="btn-audio-step ${state.audioSlow ? 'speed-slow' : ''}" id="dock-speed-btn" title="Chỉnh tốc độ đọc chậm hơn để dễ nghe">
-              ${state.audioSlow ? '🐢 Chậm 0.85x' : '🐇 Chuẩn 1x'}
-            </button>
           </div>
         </div>
       </div>
@@ -662,6 +671,12 @@
         navigate(a.getAttribute('data-nav-route'));
       });
     });
+
+    // Trên điện thoại: tự trượt thanh tab ngang để tab đang chọn luôn nằm gọn trong tầm mắt
+    const activeTab = nav.querySelector('.nav-tab.active');
+    if (activeTab && typeof activeTab.scrollIntoView === 'function') {
+      activeTab.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+    }
   }
 
   // MODAL NHẬP HỌ TÊN + CHỌN AVATAR (KHÔNG CẦN LOGIN)
@@ -1783,17 +1798,17 @@
             <tbody>
               ${rankings.map((row, idx) => `
                 <tr>
-                  <td style="font-weight:900;font-size:1.05rem;">
+                  <td data-label="Hạng" style="font-weight:900;font-size:1.05rem;">
                     ${idx === 0 ? '🥇 1' : idx === 1 ? '🥈 2' : idx === 2 ? '🥉 3' : `#${idx + 1}`}
                   </td>
-                  <td>
+                  <td data-label="Học sinh">
                     <span style="font-size:1.3rem;margin-right:6px;">${escapeHtml(row.avatar)}</span>
                     <strong>${escapeHtml(row.studentName)}</strong>
                     ${row.className ? `<span style="color:#64748b;font-size:0.85rem;">(${escapeHtml(row.className)})</span>` : ''}
                   </td>
-                  <td style="color:#15803d;font-weight:900;font-size:1.1rem;">${row.displayScore} đ</td>
-                  <td>⏱ ${formatDuration(row.totalDuration)}</td>
-                  <td style="font-size:0.88rem;color:#475569;">${escapeHtml(row.examsDoneLabel)} (${row.attemptCount} lượt làm)</td>
+                  <td data-label="Điểm cao nhất" style="color:#15803d;font-weight:900;font-size:1.1rem;">${row.displayScore} đ</td>
+                  <td data-label="Thời gian">⏱ ${formatDuration(row.totalDuration)}</td>
+                  <td data-label="Chi tiết" style="font-size:0.88rem;color:#475569;">${escapeHtml(row.examsDoneLabel)} (${row.attemptCount} lượt làm)</td>
                 </tr>
               `).join('')}
             </tbody>
@@ -1960,21 +1975,21 @@
             <tbody>
               ${list.map((att, idx) => `
                 <tr>
-                  <td style="font-size:0.88rem;color:#64748b;">${formatDateTime(att.createdAt)}</td>
-                  <td>
+                  <td data-label="Thời gian nộp" style="font-size:0.88rem;color:#64748b;">${formatDateTime(att.createdAt)}</td>
+                  <td data-label="Học sinh">
                     <span style="font-size:1.25rem;margin-right:4px;">${escapeHtml(att.avatar || '🐶')}</span>
                     <strong>${escapeHtml(att.studentName)}</strong>
                   </td>
-                  <td>
+                  <td data-label="Bộ đề">
                     ${escapeHtml(att.examTitle)}
                     ${att.isRetryWrong ? `<span style="font-size:0.75rem;background:#fee2e2;color:#b91c1c;padding:2px 7px;border-radius:999px;margin-left:4px;">Ôn câu sai</span>` : ''}
                   </td>
-                  <td>
+                  <td data-label="Kết quả">
                     <strong style="color:${att.score10 >= 8 ? '#15803d' : '#b45309'};font-size:1.06rem;">${att.score10}/10 đ</strong>
                     <span style="font-size:0.85rem;color:#64748b;">(${att.correctCount}/${att.totalCount})</span>
                   </td>
-                  <td>⏱ ${formatDuration(att.durationSec)}</td>
-                  <td>
+                  <td data-label="Thời lượng">⏱ ${formatDuration(att.durationSec)}</td>
+                  <td data-label="Xem lại">
                     ${att.answers ? `
                       <button type="button" class="btn-speak" data-view-attempt="${idx}">🔍 Xem bài làm</button>
                     ` : '<span style="color:#94a3b8;font-size:0.85rem;">—</span>'}
