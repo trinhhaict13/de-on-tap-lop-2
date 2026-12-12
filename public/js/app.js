@@ -1047,8 +1047,12 @@
 
             <label style="display:block;font-weight:800;font-size:0.92rem;color:#1e293b;">
               Họ và tên của con <span style="color:#dc2626">*</span>
-              <input type="text" id="inp-student-name" class="text-field" placeholder="Ví dụ: Nguyễn Minh Khang" value="${escapeHtml(currentName)}" maxlength="40" />
+              <input type="text" id="inp-student-name" class="text-field" placeholder="Ví dụ: Trịnh Hoàng Vũ" value="${escapeHtml(currentName)}" maxlength="40" />
             </label>
+            <div style="margin-top:6px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <span style="font-size:0.8rem;font-weight:800;color:#64748b;">Gợi ý chọn nhanh:</span>
+              <button type="button" class="btn-speak" id="btn-suggest-hoang-vu">🦁 Trịnh Hoàng Vũ</button>
+            </div>
 
             <label style="display:block;font-weight:800;font-size:0.92rem;color:#1e293b;margin-top:12px;">
               Lớp (không bắt buộc)
@@ -1093,6 +1097,16 @@
             if (afterRoute) renderMain();
           }
         });
+      });
+
+      document.getElementById('btn-suggest-hoang-vu')?.addEventListener('click', () => {
+        const inp = document.getElementById('inp-student-name');
+        if (inp) {
+          inp.value = 'Trịnh Hoàng Vũ';
+          const err = document.getElementById('profile-err');
+          if (err) err.style.display = 'none';
+          playSfx('select');
+        }
       });
 
       document.getElementById('btn-cancel-profile')?.addEventListener('click', () => {

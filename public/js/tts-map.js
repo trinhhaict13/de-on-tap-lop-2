@@ -65,5 +65,8 @@ window.TTS_AUDIO_MAP = {
   "What's this? It's a square.": "assets/tts/5b77de93df.mp3",
   "What's this? It's a bike.": "assets/tts/b729c465e2.mp3",
   "What's this? It's a volleyball.": "assets/tts/ee42d151e8.mp3",
-  "What is he doing? He's riding a bike.": "assets/tts/013dab3200.mp3"
+  "What is he doing? He's riding a bike.": "assets/tts/013dab3200.mp3",
+  "My name is Trịnh Hoàng Vũ": "assets/tts/5f5041fc48.mp3",
+  "My name is Trinh Hoang Vu": "assets/tts/5f5041fc48.mp3",
+  "My name is Hoàng Vũ": "assets/tts/5f5041fc48.mp3"
 };
