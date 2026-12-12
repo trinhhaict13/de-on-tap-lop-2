@@ -169,6 +169,31 @@ button, input {
   border-radius: 999px;
 }
 
+.sfx-toggle-btn {
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  border: 2px solid #bfdbfe;
+  background: #eff6ff;
+  font-size: 1.12rem;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 0.15s ease, background 0.15s;
+}
+
+.sfx-toggle-btn:hover {
+  background: #dbeafe;
+  transform: scale(1.06);
+}
+
+.sfx-toggle-btn.muted {
+  background: #f1f5f9;
+  border-color: #cbd5e1;
+  opacity: 0.72;
+}
+
 /* STICKY SMART AUDIO BAR (INSIDE STICKY TOPBAR) */
 .sticky-audio-dock {
   max-width: 1120px;

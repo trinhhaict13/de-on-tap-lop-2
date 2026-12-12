@@ -7,6 +7,104 @@
     : `${BASE}/api/scores`;
   const STORAGE_STUDENT_KEY = 'lop2_student_profile_v1';
   const STORAGE_SCORES_KEY = 'lop2_local_scores_v1';
+  const STORAGE_SFX_KEY = 'lop2_sfx_enabled_v1';
+
+  // BỘ TỔNG HỢP HIỆU ỨNG ÂM THANH VUI NHỘN (WEB AUDIO API – PHẢN HỒI TỨC THÌ 0ms)
+  let audioCtx = null;
+  let sfxEnabled = (function () {
+    try {
+      return localStorage.getItem(STORAGE_SFX_KEY) !== '0';
+    } catch (_) {
+      return true;
+    }
+  })();
+
+  function getAudioCtx() {
+    if (!audioCtx) {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (Ctx) audioCtx = new Ctx();
+    }
+    if (audioCtx && audioCtx.state === 'suspended') {
+      audioCtx.resume().catch(() => {});
+    }
+    return audioCtx;
+  }
+
+  function playTone(freqStart, freqEnd, durationSec, type = 'sine', peakGain = 0.15, delaySec = 0) {
+    if (!sfxEnabled) return;
+    const ctx = getAudioCtx();
+    if (!ctx) return;
+    const now = ctx.currentTime + delaySec;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(freqStart, now);
+    if (freqEnd && freqEnd !== freqStart) {
+      osc.frequency.exponentialRampToValueAtTime(freqEnd, now + durationSec);
+    }
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(peakGain, now + 0.012);
+    gain.gain.exponentialRampToValueAtTime(0.0008, now + durationSec);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + durationSec + 0.015);
+  }
+
+  // Nốt nhạc ngũ cung (C5, D5, E5, G5, A5, C6) nghe cực vui tai khi ghép từng từ thành câu
+  const PENTATONIC_NOTES = [523.25, 587.33, 659.25, 783.99, 880.0, 1046.5];
+
+  function playSfx(kind, stepIndex = 0) {
+    if (!sfxEnabled) return;
+    try {
+      if (kind === 'select') {
+        // Tiếng "Bloop-Pop!" trong trẻo vui tai khi tích chọn đáp án
+        playTone(540, 760, 0.075, 'sine', 0.16, 0);
+        playTone(784, 1046.5, 0.095, 'triangle', 0.12, 0.045);
+      } else if (kind === 'tile_add') {
+        // Nốt nhạc cao dần theo từng từ được ghép vào câu!
+        const note = PENTATONIC_NOTES[Math.min(stepIndex, PENTATONIC_NOTES.length - 1)];
+        playTone(note * 0.92, note, 0.11, 'triangle', 0.16, 0);
+        playTone(note * 2, note * 2, 0.08, 'sine', 0.05, 0.01);
+      } else if (kind === 'tile_remove') {
+        // Tiếng bỏ từ nhẹ nhàng
+        playTone(620, 390, 0.085, 'sine', 0.13, 0);
+      } else if (kind === 'key_type') {
+        // Tiếng gõ chữ cái lách cách vui tai
+        playTone(680, 860, 0.05, 'triangle', 0.1, 0);
+      } else if (kind === 'tap') {
+        // Tiếng chuyển tab / bấm nút phụ nhẹ nhàng
+        playTone(480, 640, 0.055, 'sine', 0.09, 0);
+      } else if (kind === 'warn') {
+        // Nhắc nhẹ còn câu chưa làm
+        playTone(440, 415, 0.11, 'triangle', 0.14, 0);
+        playTone(370, 330, 0.15, 'triangle', 0.14, 0.12);
+      } else if (kind === 'fanfare_high') {
+        // Nhạc chiến thắng rộn ràng khi đạt điểm Giỏi/Xuất sắc (C5 - E5 - G5 - C6)
+        const melody = [523.25, 659.25, 783.99, 1046.5];
+        melody.forEach((n, idx) => {
+          const dur = idx === melody.length - 1 ? 0.38 : 0.13;
+          playTone(n, n, dur, 'triangle', 0.18, idx * 0.105);
+          playTone(n * 1.5, n * 1.5, dur * 0.8, 'sine', 0.05, idx * 0.105);
+        });
+      } else if (kind === 'fanfare_ok') {
+        // Nhạc hoàn thành bài khích lệ
+        [523.25, 659.25, 783.99].forEach((n, idx) => {
+          playTone(n, n, idx === 2 ? 0.28 : 0.12, 'triangle', 0.15, idx * 0.11);
+        });
+      }
+    } catch (_) {}
+  }
+
+  function updateSfxButtonUI() {
+    const btn = document.getElementById('sfx-toggle-btn');
+    if (!btn) return;
+    btn.textContent = sfxEnabled ? '🔔' : '🔕';
+    btn.classList.toggle('muted', !sfxEnabled);
+    btn.title = sfxEnabled
+      ? 'Âm thanh hiệu ứng khi chọn: Đang BẬT (Bấm để tắt)'
+      : 'Âm thanh hiệu ứng khi chọn: Đang TẮT (Bấm để bật)';
+  }
 
   // State toàn ứng dụng
   const state = {
@@ -1314,6 +1412,7 @@
         const itemId = btn.getAttribute('data-pick-simple');
         const val = btn.getAttribute('data-pick-val');
         sess.answers[itemId] = val;
+        playSfx('select');
         rerenderPreservingScroll(root, exam);
       });
     });
@@ -1332,7 +1431,9 @@
             }
           });
         }
-        sess.answers[itemId] = sess.answers[itemId] === numVal ? '' : numVal;
+        const clearing = sess.answers[itemId] === numVal;
+        sess.answers[itemId] = clearing ? '' : numVal;
+        playSfx(clearing ? 'tile_remove' : 'select');
         rerenderPreservingScroll(root, exam);
       });
     });
@@ -1350,6 +1451,7 @@
           arr.push(tokIdx);
           sess.tokenOrderMap[itemId] = arr;
           sess.answers[itemId] = arr.map((i) => item.tokens[i]);
+          playSfx('tile_add', arr.length - 1);
           rerenderPreservingScroll(root, exam);
         }
       });
@@ -1365,6 +1467,7 @@
         arr.splice(pos, 1);
         sess.tokenOrderMap[itemId] = arr;
         sess.answers[itemId] = arr.map((i) => item.tokens[i]);
+        playSfx('tile_remove');
         rerenderPreservingScroll(root, exam);
       });
     });
@@ -1374,6 +1477,7 @@
         const itemId = btn.getAttribute('data-clear-reorder');
         sess.tokenOrderMap[itemId] = [];
         sess.answers[itemId] = [];
+        playSfx('tile_remove');
         rerenderPreservingScroll(root, exam);
       });
     });
@@ -1387,6 +1491,7 @@
           inp.value = clean;
         }
         sess.answers[itemId] = clean;
+        playSfx('key_type');
         updateProgressPillOnly(exam, sess);
         const card = document.getElementById(`qcard-${itemId}`);
         if (card) card.classList.toggle('is-answered', clean.length > 0);
@@ -1397,6 +1502,7 @@
       btn.addEventListener('click', () => {
         const itemId = btn.getAttribute('data-toggle-hint');
         sess.hintModes[itemId] = !sess.hintModes[itemId];
+        playSfx('tap');
         rerenderPreservingScroll(root, exam);
       });
     });
@@ -1405,6 +1511,7 @@
       btn.addEventListener('click', () => {
         const itemId = btn.getAttribute('data-clear-write');
         sess.answers[itemId] = '';
+        playSfx('tile_remove');
         rerenderPreservingScroll(root, exam);
       });
     });
@@ -1413,7 +1520,9 @@
       btn.addEventListener('click', () => {
         const itemId = btn.getAttribute('data-append-char');
         const ch = btn.getAttribute('data-char');
-        sess.answers[itemId] = (sess.answers[itemId] || '') + ch;
+        const nextVal = (sess.answers[itemId] || '') + ch;
+        sess.answers[itemId] = nextVal;
+        playSfx('tile_add', (nextVal.length - 1) % 6);
         rerenderPreservingScroll(root, exam);
       });
     });
@@ -1423,6 +1532,7 @@
         const itemId = btn.getAttribute('data-backspace-char');
         const cur = sess.answers[itemId] || '';
         sess.answers[itemId] = cur.slice(0, -1);
+        playSfx('tile_remove');
         rerenderPreservingScroll(root, exam);
       });
     });
@@ -1487,6 +1597,7 @@
     const unanswered = scored.filter(({ section, item }) => !isItemAnswered(section, item, sess.answers));
 
     if (unanswered.length > 0) {
+      playSfx('warn');
       openUnansweredConfirmModal(unanswered, () => finalizeExamSubmission(root, exam, sess));
       return;
     }
@@ -1588,7 +1699,10 @@
     window.scrollTo({ top: 0, behavior: 'smooth' });
 
     if (score10 >= 8) {
+      playSfx('fanfare_high');
       launchConfetti();
+    } else {
+      playSfx('fanfare_ok');
     }
   }
 
@@ -1994,9 +2108,55 @@
   }
 
   // BOOTSTRAP
-  document.getElementById('brand-home-btn')?.addEventListener('click', () => navigate('home'));
-  document.getElementById('student-profile-btn')?.addEventListener('click', () => openProfileModal(null));
+  document.getElementById('brand-home-btn')?.addEventListener('click', () => {
+    playSfx('tap');
+    navigate('home');
+  });
+  document.getElementById('student-profile-btn')?.addEventListener('click', () => {
+    playSfx('tap');
+    openProfileModal(null);
+  });
+  document.getElementById('sfx-toggle-btn')?.addEventListener('click', () => {
+    sfxEnabled = !sfxEnabled;
+    try {
+      localStorage.setItem(STORAGE_SFX_KEY, sfxEnabled ? '1' : '0');
+    } catch (_) {}
+    updateSfxButtonUI();
+    if (sfxEnabled) playSfx('select');
+  });
 
+  // Âm thanh phản hồi nhẹ nhàng khi click các tab chuyển trang, chọn avatar hoặc các nút điều hướng
+  document.addEventListener('click', (e) => {
+    const target = e.target.closest('button, a.nav-tab, a.btn-primary');
+    if (!target) return;
+    // Bỏ qua các nút đã có âm thanh riêng hoặc nút phát băng nghe / phát âm tiếng Anh
+    if (
+      target.id === 'sfx-toggle-btn' ||
+      target.id === 'dock-play-btn' ||
+      target.id === 'btn-submit-exam' ||
+      target.hasAttribute('data-section-audio-btn') ||
+      target.hasAttribute('data-pick-audio') ||
+      target.hasAttribute('data-pick-simple') ||
+      target.hasAttribute('data-pick-number') ||
+      target.hasAttribute('data-add-word') ||
+      target.hasAttribute('data-remove-word') ||
+      target.hasAttribute('data-clear-reorder') ||
+      target.hasAttribute('data-toggle-hint') ||
+      target.hasAttribute('data-clear-write') ||
+      target.hasAttribute('data-append-char') ||
+      target.hasAttribute('data-backspace-char') ||
+      target.classList.contains('btn-speak')
+    ) {
+      return;
+    }
+    if (target.hasAttribute('data-pick-av')) {
+      playSfx('select');
+    } else {
+      playSfx('tap');
+    }
+  });
+
+  updateSfxButtonUI();
   updateHeaderProfile();
   fetchServerScores();
   navigate(parseRouteFromLocation(), false);
