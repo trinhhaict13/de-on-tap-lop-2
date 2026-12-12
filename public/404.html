@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <title>Đang mở đề thi...</title>
+  <script>
+    (function () {
+      sessionStorage.setItem('spa_redirect_path', window.location.pathname + window.location.search + window.location.hash);
+      var segs = window.location.pathname.split('/').filter(Boolean);
+      var base = (segs[0] === 'de-on-tap-lop-2') ? '/de-on-tap-lop-2/' : '/';
+      window.location.replace(base);
+    })();
+  </script>
+</head>
+<body></body>
+</html>

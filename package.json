@@ -1,0 +1,10 @@
+{
+  "name": "de-on-tap-lop-2",
+  "version": "1.0.0",
+  "description": "Webapp Ôn Thi Tiếng Anh Lớp 2 (Global Success) có âm thanh, chấm điểm, lịch sử và bảng xếp hạng",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "tunnel": "npx --yes cloudflared tunnel --url http://localhost:3020"
+  }
+}

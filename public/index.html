@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Ôn Thi Tiếng Anh Lớp 2 – Global Success</title>
+  <script>
+    (function () {
+      var redirect = sessionStorage.getItem('spa_redirect_path');
+      if (redirect) {
+        sessionStorage.removeItem('spa_redirect_path');
+        window.history.replaceState(null, '', redirect);
+      }
+      var segs = window.location.pathname.split('/').filter(Boolean);
+      var baseHref = (segs[0] === 'de-on-tap-lop-2') ? '/de-on-tap-lop-2/' : '/';
+      window.__APP_BASE__ = baseHref.replace(/\/$/, '');
+      var baseEl = document.createElement('base');
+      baseEl.href = baseHref;
+      document.head.appendChild(baseEl);
+    })();
+  </script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Nunito:wght@600;700;800;900&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./css/styles.css" />
+</head>
+<body>
+  <canvas id="confetti-canvas"></canvas>
+
+  <header class="topbar">
+    <div class="topbar-inner">
+      <button class="brand-btn" id="brand-home-btn" type="button">
+        <div class="brand-logo">🎓</div>
+        <div>
+          <div class="brand-title">Ôn Thi Lớp 2</div>
+          <div class="brand-sub">Tiếng Anh Global Success</div>
+        </div>
+      </button>
+
+      <nav class="nav-tabs" id="main-nav"></nav>
+
+      <button class="student-chip" id="student-profile-btn" type="button" title="Bấm để đổi tên hoặc đổi bạn làm bài">
+        <span class="avatar" id="header-avatar">🐶</span>
+        <span id="header-name">Nhập tên bé</span>
+        <span class="change-tag">Đổi bạn</span>
+      </button>
+    </div>
+    <div id="sticky-audio-mount"></div>
+  </header>
+
+  <main class="main-container" id="app-root"></main>
+
+  <div id="modal-mount"></div>
+
+  <script src="./js/exams-data.js"></script>
+  <script src="./js/app.js"></script>
+</body>
+</html>

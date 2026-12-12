@@ -1,0 +1,6 @@
+node_modules/
+data/*.tmp
+data/scores.json
+Docs/
+.DS_Store
+Thumbs.db
