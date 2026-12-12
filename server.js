@@ -12,7 +12,11 @@ if (!fs.existsSync(DATA_DIR)) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
 }
 if (!fs.existsSync(SCORES_FILE)) {
-  fs.writeFileSync(SCORES_FILE, JSON.stringify({ scores: [] }, null, 2), 'utf8');
+  fs.writeFileSync(
+    SCORES_FILE,
+    JSON.stringify({ resetAt: Date.now(), deletedIds: [], deletedStudents: [], scores: [] }, null, 2),
+    'utf8'
+  );
 }
 
 const MIME_TYPES = {
@@ -30,19 +34,37 @@ const MIME_TYPES = {
   '.m4a': 'audio/mp4'
 };
 
-function readScores() {
+function readStore() {
   try {
     const raw = fs.readFileSync(SCORES_FILE, 'utf8');
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed.scores) ? parsed.scores : [];
+    return {
+      resetAt: Number(parsed.resetAt) || 0,
+      deletedIds: Array.isArray(parsed.deletedIds) ? parsed.deletedIds : [],
+      deletedStudents: Array.isArray(parsed.deletedStudents) ? parsed.deletedStudents : [],
+      scores: Array.isArray(parsed.scores) ? parsed.scores : []
+    };
   } catch (_) {
-    return [];
+    return { resetAt: 0, deletedIds: [], deletedStudents: [], scores: [] };
   }
 }
 
-function writeScores(scores) {
+function writeStore(store) {
   const tmp = `${SCORES_FILE}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify({ scores }, null, 2), 'utf8');
+  fs.writeFileSync(
+    tmp,
+    JSON.stringify(
+      {
+        resetAt: Number(store.resetAt) || 0,
+        deletedIds: (store.deletedIds || []).slice(-500),
+        deletedStudents: (store.deletedStudents || []).slice(-200),
+        scores: (store.scores || []).slice(0, 1000)
+      },
+      null,
+      2
+    ),
+    'utf8'
+  );
   fs.renameSync(tmp, SCORES_FILE);
 }
 
@@ -52,7 +74,7 @@ function sendJson(res, status, obj) {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
     'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type'
   });
   res.end(body);
@@ -70,7 +92,6 @@ function serveFile(req, res, filePath) {
     const contentType = MIME_TYPES[ext] || 'application/octet-stream';
     const range = req.headers.range;
 
-    // Hỗ trợ HTTP Range 206 Partial Content để tua âm thanh -5s / +5s mượt trên mọi thiết bị (iPad/iPhone/Chrome)
     if (range && (ext === '.mp3' || ext === '.m4a')) {
       const parts = range.replace(/bytes=/, '').split('-');
       const start = parseInt(parts[0], 10);
@@ -108,11 +129,26 @@ function serveFile(req, res, filePath) {
   });
 }
 
+function readBodyJson(req, cb) {
+  let raw = '';
+  req.on('data', (chunk) => {
+    raw += chunk;
+    if (raw.length > 1024 * 512) req.destroy();
+  });
+  req.on('end', () => {
+    try {
+      cb(null, JSON.parse(raw || '{}'));
+    } catch (e) {
+      cb(e);
+    }
+  });
+}
+
 const server = http.createServer((req, res) => {
   if (req.method === 'OPTIONS') {
     res.writeHead(204, {
       'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+      'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
       'Access-Control-Allow-Headers': 'Content-Type'
     });
     res.end();
@@ -122,64 +158,126 @@ const server = http.createServer((req, res) => {
   const parsedUrl = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   const pathname = decodeURIComponent(parsedUrl.pathname);
 
-  // API lưu & lấy Bảng xếp hạng + Lịch sử chung
   if (pathname === '/api/scores' && req.method === 'GET') {
-    const scores = readScores().sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-    sendJson(res, 200, { ok: true, scores });
+    const store = readStore();
+    store.scores.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    sendJson(res, 200, {
+      ok: true,
+      resetAt: store.resetAt,
+      deletedIds: store.deletedIds,
+      deletedStudents: store.deletedStudents,
+      scores: store.scores
+    });
     return;
   }
 
   if (pathname === '/api/scores' && req.method === 'POST') {
-    let raw = '';
-    req.on('data', (chunk) => {
-      raw += chunk;
-      if (raw.length > 1024 * 512) req.destroy();
-    });
-    req.on('end', () => {
-      try {
-        const body = JSON.parse(raw || '{}');
-        const studentName = String(body.studentName || '').trim().slice(0, 50);
-        const examId = String(body.examId || '').trim();
-        if (!studentName || !examId) {
-          sendJson(res, 400, { ok: false, error: 'Missing studentName or examId' });
-          return;
-        }
-        const record = {
-          id: String(body.id || `att_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`),
-          studentName,
-          className: String(body.className || '').trim().slice(0, 20),
-          avatar: String(body.avatar || '🐶').slice(0, 8),
-          examId,
-          examTitle: String(body.examTitle || examId).slice(0, 80),
-          score10: Math.max(0, Math.min(10, Number(body.score10) || 0)),
-          correctCount: Math.max(0, Number(body.correctCount) || 0),
-          totalCount: Math.max(1, Number(body.totalCount) || 16),
-          durationSec: Math.max(1, Number(body.durationSec) || 1),
-          isRetryWrong: Boolean(body.isRetryWrong),
-          answers: typeof body.answers === 'object' && body.answers ? body.answers : {},
-          tokenOrderMap: typeof body.tokenOrderMap === 'object' && body.tokenOrderMap ? body.tokenOrderMap : {},
-          createdAt: Number(body.createdAt) || Date.now()
-        };
-
-        const scores = readScores();
-        const existsIdx = scores.findIndex((s) => s.id === record.id);
-        if (existsIdx >= 0) {
-          scores[existsIdx] = record;
-        } else {
-          scores.unshift(record);
-        }
-        // Giữ tối đa 1000 lượt nộp gần nhất
-        const trimmed = scores.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)).slice(0, 1000);
-        writeScores(trimmed);
-        sendJson(res, 200, { ok: true, scores: trimmed });
-      } catch (e) {
+    readBodyJson(req, (err, body) => {
+      if (err) {
         sendJson(res, 400, { ok: false, error: 'Invalid JSON' });
+        return;
       }
+      const store = readStore();
+      const studentName = String(body.studentName || '').trim().slice(0, 50);
+      const examId = String(body.examId || '').trim();
+      if (!studentName || !examId) {
+        sendJson(res, 400, { ok: false, error: 'Missing studentName or examId' });
+        return;
+      }
+      const createdAt = Number(body.createdAt) || Date.now();
+      const recId = String(body.id || `att_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
+
+      // Chặn các bản ghi cũ đã bị xoá hoặc trước thời điểm reset tự đồng bộ ngược từ localStorage lên lại
+      if (createdAt <= store.resetAt || store.deletedIds.includes(recId)) {
+        sendJson(res, 200, {
+          ok: true,
+          ignored: true,
+          resetAt: store.resetAt,
+          deletedIds: store.deletedIds,
+          deletedStudents: store.deletedStudents,
+          scores: store.scores
+        });
+        return;
+      }
+
+      // Nếu học sinh này nộp bài MỚI sau khi từng bị xoá tên cũ -> gỡ khỏi danh sách deletedStudents
+      const nameLower = studentName.toLowerCase();
+      store.deletedStudents = store.deletedStudents.filter(
+        (d) => !(d.name === nameLower && createdAt <= d.deletedAt)
+      );
+
+      const record = {
+        id: recId,
+        studentName,
+        className: String(body.className || '').trim().slice(0, 20),
+        avatar: String(body.avatar || '🐶').slice(0, 8),
+        examId,
+        examTitle: String(body.examTitle || examId).slice(0, 80),
+        score10: Math.max(0, Math.min(10, Number(body.score10) || 0)),
+        correctCount: Math.max(0, Number(body.correctCount) || 0),
+        totalCount: Math.max(1, Number(body.totalCount) || 16),
+        durationSec: Math.max(1, Number(body.durationSec) || 1),
+        isRetryWrong: Boolean(body.isRetryWrong),
+        answers: typeof body.answers === 'object' && body.answers ? body.answers : {},
+        tokenOrderMap: typeof body.tokenOrderMap === 'object' && body.tokenOrderMap ? body.tokenOrderMap : {},
+        createdAt
+      };
+
+      const existsIdx = store.scores.findIndex((s) => s.id === record.id);
+      if (existsIdx >= 0) {
+        store.scores[existsIdx] = record;
+      } else {
+        store.scores.unshift(record);
+      }
+      store.scores.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+      writeStore(store);
+      sendJson(res, 200, {
+        ok: true,
+        resetAt: store.resetAt,
+        deletedIds: store.deletedIds,
+        deletedStudents: store.deletedStudents,
+        scores: store.scores
+      });
     });
     return;
   }
 
-  // Static files trong public/
+  // API xoá 1 lượt làm bài, xoá 1 học sinh test, hoặc xoá toàn bộ
+  if (pathname === '/api/scores' && req.method === 'DELETE') {
+    readBodyJson(req, (err, body) => {
+      if (err) {
+        sendJson(res, 400, { ok: false, error: 'Invalid JSON' });
+        return;
+      }
+      const store = readStore();
+      if (body.clearAll) {
+        store.resetAt = Date.now();
+        store.scores = [];
+      } else if (body.studentName) {
+        const target = String(body.studentName).trim().toLowerCase();
+        const removed = store.scores.filter((s) => (s.studentName || '').trim().toLowerCase() === target);
+        removed.forEach((r) => {
+          if (!store.deletedIds.includes(r.id)) store.deletedIds.push(r.id);
+        });
+        store.scores = store.scores.filter((s) => (s.studentName || '').trim().toLowerCase() !== target);
+        store.deletedStudents.push({ name: target, deletedAt: Date.now() });
+      } else if (body.id) {
+        const targetId = String(body.id);
+        if (!store.deletedIds.includes(targetId)) store.deletedIds.push(targetId);
+        store.scores = store.scores.filter((s) => s.id !== targetId);
+      }
+      writeStore(store);
+      sendJson(res, 200, {
+        ok: true,
+        resetAt: store.resetAt,
+        deletedIds: store.deletedIds,
+        deletedStudents: store.deletedStudents,
+        scores: store.scores
+      });
+    });
+    return;
+  }
+
   const safeRel = path.normalize(pathname).replace(/^(\.\.[/\\])+/, '').replace(/^[/\\]+/, '');
   const candidate = path.join(PUBLIC_DIR, safeRel);
 
@@ -188,7 +286,6 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  // SPA Fallback cho mọi đường dẫn tab (/de-1, /de-2, /de-hk1, /bang-xep-hang, /lich-su, /luyen-noi)
   serveFile(req, res, path.join(PUBLIC_DIR, 'index.html'));
 });
 

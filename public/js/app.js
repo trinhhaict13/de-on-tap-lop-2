@@ -7,7 +7,11 @@
     : `${BASE}/api/scores`;
   const STORAGE_STUDENT_KEY = 'lop2_student_profile_v1';
   const STORAGE_SCORES_KEY = 'lop2_local_scores_v1';
+  const STORAGE_DELETED_IDS_KEY = 'lop2_deleted_ids_v1';
+  const STORAGE_RESET_APPLIED_KEY = 'lop2_reset_applied_v1';
   const STORAGE_SFX_KEY = 'lop2_sfx_enabled_v1';
+  // Mốc xoá sạch dữ liệu bé mẫu test ban đầu ("Bé Hổ", "Bé Test") trên mọi trình duyệt (kể cả GitHub Pages)
+  const DEFAULT_RESET_AT = 1797050290000;
 
   // BỘ TỔNG HỢP HIỆU ỨNG ÂM THANH VUI NHỘN (WEB AUDIO API – PHẢN HỒI TỨC THÌ 0ms)
   let audioCtx = null;
@@ -110,9 +114,12 @@
   const state = {
     route: 'home', // 'home' | 'de-1' | 'de-2' | 'de-hk1' | 'luyen-noi' | 'bang-xep-hang' | 'lich-su'
     student: loadStudentProfile(),
-    scores: loadLocalScores(),
+    deletedIds: loadLocalDeletedIds(),
+    resetAt: DEFAULT_RESET_AT,
+    scores: [],
     serverOnline: false,
     leaderboardFilter: 'all',
+    historyStudentFilter: 'all', // lọc lịch sử theo từng bé
     reviewAttempt: null, // xem lại 1 lần làm trong lịch sử
 
     // Trạng thái làm bài hiện tại
@@ -128,14 +135,51 @@
     manualDockToggle: false
   };
 
+  state.scores = filterValidScores(loadLocalScores(), state.resetAt, state.deletedIds, []);
+  saveLocalScores(state.scores);
+
   state.audioEl.preload = 'metadata';
+
+  function loadLocalDeletedIds() {
+    try {
+      const raw = localStorage.getItem(STORAGE_DELETED_IDS_KEY);
+      if (raw) {
+        const arr = JSON.parse(raw);
+        if (Array.isArray(arr)) return arr;
+      }
+    } catch (_) {}
+    return [];
+  }
+
+  function saveLocalDeletedIds(arr) {
+    state.deletedIds = Array.from(new Set(arr)).slice(-500);
+    try {
+      localStorage.setItem(STORAGE_DELETED_IDS_KEY, JSON.stringify(state.deletedIds));
+    } catch (_) {}
+  }
 
   function loadStudentProfile() {
     try {
+      const appliedReset = Number(localStorage.getItem(STORAGE_RESET_APPLIED_KEY) || 0);
       const raw = localStorage.getItem(STORAGE_STUDENT_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
-        if (parsed && parsed.name) return parsed;
+        if (parsed && parsed.name) {
+          const nm = parsed.name.trim().toLowerCase();
+          // Tự gỡ tên bé mẫu test ("Bé Hổ", "Bé Test") ở lần cập nhật xoá dữ liệu test
+          if (appliedReset < DEFAULT_RESET_AT && (nm === 'bé hổ' || nm === 'be ho' || nm === 'bé test')) {
+            localStorage.removeItem(STORAGE_STUDENT_KEY);
+            localStorage.setItem(STORAGE_RESET_APPLIED_KEY, String(DEFAULT_RESET_AT));
+            return null;
+          }
+          if (appliedReset < DEFAULT_RESET_AT) {
+            localStorage.setItem(STORAGE_RESET_APPLIED_KEY, String(DEFAULT_RESET_AT));
+          }
+          return parsed;
+        }
+      }
+      if (appliedReset < DEFAULT_RESET_AT) {
+        localStorage.setItem(STORAGE_RESET_APPLIED_KEY, String(DEFAULT_RESET_AT));
       }
     } catch (_) {}
     return null;
@@ -144,7 +188,11 @@
   function saveStudentProfile(profile) {
     state.student = profile;
     try {
-      localStorage.setItem(STORAGE_STUDENT_KEY, JSON.stringify(profile));
+      if (profile) {
+        localStorage.setItem(STORAGE_STUDENT_KEY, JSON.stringify(profile));
+      } else {
+        localStorage.removeItem(STORAGE_STUDENT_KEY);
+      }
     } catch (_) {}
     updateHeaderProfile();
   }
@@ -166,6 +214,23 @@
     } catch (_) {}
   }
 
+  function filterValidScores(list, resetAt, deletedIds, deletedStudents) {
+    const delSet = new Set(deletedIds || []);
+    const minTs = Math.max(DEFAULT_RESET_AT, Number(resetAt) || 0);
+    return (list || []).filter((item) => {
+      if (!item || !item.id) return false;
+      if (delSet.has(item.id)) return false;
+      const ts = Number(item.createdAt) || 0;
+      if (ts <= minTs) return false;
+      if (Array.isArray(deletedStudents) && deletedStudents.length > 0) {
+        const nm = (item.studentName || '').trim().toLowerCase();
+        const hit = deletedStudents.find((d) => d.name === nm && ts <= (Number(d.deletedAt) || 0));
+        if (hit) return false;
+      }
+      return true;
+    });
+  }
+
   function mergeScores(listA, listB) {
     const map = new Map();
     [...listA, ...listB].forEach((item) => {
@@ -184,9 +249,26 @@
       const data = await res.json();
       if (Array.isArray(data.scores)) {
         state.serverOnline = true;
-        // Đồng bộ các lượt làm ở local chưa có trên server lên server
-        const serverIds = new Set(data.scores.map((s) => s.id));
-        const unsynced = state.scores.filter((s) => s && s.id && !serverIds.has(s.id));
+        state.resetAt = Math.max(DEFAULT_RESET_AT, Number(data.resetAt) || 0);
+        const mergedDeletedIds = Array.from(new Set([...(state.deletedIds || []), ...(data.deletedIds || [])]));
+        saveLocalDeletedIds(mergedDeletedIds);
+
+        // Lọc bỏ mọi bản ghi đã bị xoá trên server khỏi localStorage trước khi đồng bộ
+        const cleanLocal = filterValidScores(state.scores, state.resetAt, mergedDeletedIds, data.deletedStudents || []);
+        const cleanServer = filterValidScores(data.scores, state.resetAt, mergedDeletedIds, data.deletedStudents || []);
+
+        // Nếu profile hiện tại nằm trong danh sách học sinh vừa bị xoá và không còn bài nào -> gỡ luôn tên mẫu khỏi góc phải
+        if (state.student && Array.isArray(data.deletedStudents)) {
+          const curNm = state.student.name.trim().toLowerCase();
+          const wasDeleted = data.deletedStudents.some((d) => d.name === curNm);
+          const hasAnyScore = cleanServer.some((s) => (s.studentName || '').trim().toLowerCase() === curNm);
+          if (wasDeleted && !hasAnyScore) {
+            saveStudentProfile(null);
+          }
+        }
+
+        const serverIds = new Set(cleanServer.map((s) => s.id));
+        const unsynced = cleanLocal.filter((s) => s && s.id && !serverIds.has(s.id));
         for (const item of unsynced) {
           try {
             await fetch(API_ENDPOINT, {
@@ -196,7 +278,7 @@
             });
           } catch (_) {}
         }
-        state.scores = mergeScores(data.scores, state.scores);
+        state.scores = mergeScores(cleanServer, cleanLocal);
         saveLocalScores(state.scores);
         if (state.route === 'bang-xep-hang' || state.route === 'lich-su' || state.route === 'home') {
           renderMain();
@@ -224,8 +306,64 @@
         const data = await res.json();
         state.serverOnline = true;
         if (Array.isArray(data.scores)) {
-          state.scores = mergeScores(data.scores, state.scores);
+          const mergedDeletedIds = Array.from(new Set([...(state.deletedIds || []), ...(data.deletedIds || [])]));
+          saveLocalDeletedIds(mergedDeletedIds);
+          state.scores = filterValidScores(
+            mergeScores(data.scores, state.scores),
+            data.resetAt || state.resetAt,
+            mergedDeletedIds,
+            data.deletedStudents || []
+          );
           saveLocalScores(state.scores);
+        }
+      }
+    } catch (_) {}
+  }
+
+  async function deleteScoreData(payload) {
+    // Xoá ngay ở localStorage trước để phản hồi tức thì trên cả GitHub Pages lẫn Local
+    if (payload.id) {
+      saveLocalDeletedIds([...(state.deletedIds || []), payload.id]);
+      state.scores = state.scores.filter((s) => s.id !== payload.id);
+    } else if (payload.studentName) {
+      const target = payload.studentName.trim().toLowerCase();
+      const removedIds = state.scores
+        .filter((s) => (s.studentName || '').trim().toLowerCase() === target)
+        .map((s) => s.id);
+      saveLocalDeletedIds([...(state.deletedIds || []), ...removedIds]);
+      state.scores = state.scores.filter((s) => (s.studentName || '').trim().toLowerCase() !== target);
+      if (state.student && state.student.name.trim().toLowerCase() === target) {
+        saveStudentProfile(null);
+      }
+      if (state.historyStudentFilter === target) {
+        state.historyStudentFilter = 'all';
+      }
+    }
+    saveLocalScores(state.scores);
+    renderMain();
+
+    // Đồng bộ lệnh xoá lên Server
+    try {
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), 3500);
+      const res = await fetch(API_ENDPOINT, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal: ctrl.signal
+      });
+      clearTimeout(t);
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data.scores)) {
+          state.scores = filterValidScores(
+            data.scores,
+            data.resetAt || state.resetAt,
+            [...(state.deletedIds || []), ...(data.deletedIds || [])],
+            data.deletedStudents || []
+          );
+          saveLocalScores(state.scores);
+          renderMain();
         }
       }
     } catch (_) {}
@@ -1057,19 +1195,69 @@
     }
   }
 
+  // THỐNG KÊ SỐ LẦN LÀM & LỊCH SỬ TỪNG BÉ
+  function computeStudentHistorySummaries() {
+    const byStudent = new Map();
+    // Duyệt từ cũ -> mới để đánh số Lần #1, Lần #2... chính xác cho từng bé ở từng đề
+    const chronological = [...state.scores].sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+    const attemptNumberById = {};
+
+    chronological.forEach((att) => {
+      const key = (att.studentName || '').trim().toLowerCase();
+      if (!key) return;
+      if (!byStudent.has(key)) {
+        byStudent.set(key, {
+          key,
+          studentName: att.studentName,
+          className: att.className || '',
+          avatar: att.avatar || '🐶',
+          totalCount: 0,
+          fullCount: 0,
+          perExamCount: {},
+          perExamBest: {},
+          bestScore10: 0,
+          lastAt: 0
+        });
+      }
+      const st = byStudent.get(key);
+      st.studentName = att.studentName;
+      st.avatar = att.avatar || st.avatar;
+      if (att.className) st.className = att.className;
+      st.totalCount++;
+      if (!att.isRetryWrong) st.fullCount++;
+      st.perExamCount[att.examId] = (st.perExamCount[att.examId] || 0) + 1;
+      attemptNumberById[att.id] = st.perExamCount[att.examId];
+      if (!att.isRetryWrong) {
+        if (st.perExamBest[att.examId] === undefined || att.score10 > st.perExamBest[att.examId]) {
+          st.perExamBest[att.examId] = att.score10;
+        }
+        if (att.score10 > st.bestScore10) st.bestScore10 = att.score10;
+      }
+      if ((att.createdAt || 0) > st.lastAt) st.lastAt = att.createdAt || 0;
+    });
+
+    const students = Array.from(byStudent.values()).sort((a, b) => b.lastAt - a.lastAt);
+    return { students, attemptNumberById };
+  }
+
   // 1. TRANG CHỦ
   function renderHomePage(root) {
     const exams = window.EXAMS_DATA || [];
     const fullAttempts = state.scores.filter((s) => !s.isRetryWrong);
-    const uniquePlayers = new Set(fullAttempts.map((s) => (s.studentName || '').trim().toLowerCase())).size;
+    const { students } = computeStudentHistorySummaries();
+    const uniquePlayers = students.length;
 
     const myNameKey = state.student ? state.student.name.trim().toLowerCase() : '';
     const myBestByExam = {};
+    const myCountByExam = {};
     if (myNameKey) {
-      fullAttempts.forEach((s) => {
+      state.scores.forEach((s) => {
         if ((s.studentName || '').trim().toLowerCase() === myNameKey) {
-          if (!myBestByExam[s.examId] || s.score10 > myBestByExam[s.examId].score10) {
-            myBestByExam[s.examId] = s;
+          myCountByExam[s.examId] = (myCountByExam[s.examId] || 0) + 1;
+          if (!s.isRetryWrong) {
+            if (!myBestByExam[s.examId] || s.score10 > myBestByExam[s.examId].score10) {
+              myBestByExam[s.examId] = s;
+            }
           }
         }
       });
@@ -1081,7 +1269,7 @@
           <h1>🌟 Phòng Ôn Thi Tiếng Anh Lớp 2</h1>
           <p>
             Chào <strong>${state.student ? `${escapeHtml(state.student.avatar)} ${escapeHtml(state.student.name)}` : 'các con'}</strong>!
-            Chọn 1 trong 3 bộ đề bên dưới để nghe âm thanh, làm bài chấm điểm ngay và thi đua điểm cao cùng các bạn nhé!
+            Chọn 1 trong 3 bộ đề bên dưới để nghe âm thanh, làm bài chấm điểm ngay và lưu lịch sử từng lần nộp bài nhé!
           </p>
         </div>
         <div class="hero-stats">
@@ -1091,11 +1279,11 @@
           </div>
           <div class="hero-stat-box">
             <div class="num">${uniquePlayers}</div>
-            <div class="lbl">Bạn tham gia</div>
+            <div class="lbl">Bé đã làm</div>
           </div>
           <div class="hero-stat-box">
-            <div class="num">${fullAttempts.length}</div>
-            <div class="lbl">Lượt nộp bài</div>
+            <div class="num">${state.scores.length}</div>
+            <div class="lbl">Tổng lần nộp</div>
           </div>
         </div>
       </section>
@@ -1103,11 +1291,15 @@
       <div class="exam-grid">
         ${exams.map((ex) => {
           const best = myBestByExam[ex.id];
+          const doneTimes = myCountByExam[ex.id] || 0;
           const href = `${BASE}/${ex.slug}`;
           return `
             <article class="exam-card">
               <div>
-                <span class="exam-badge">${escapeHtml(ex.badge)} • 16 câu</span>
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                  <span class="exam-badge">${escapeHtml(ex.badge)} • 16 câu</span>
+                  ${doneTimes > 0 ? `<span class="exam-badge" style="background:#fef3c7;color:#b45309;">📝 Đã nộp ${doneTimes} lần</span>` : ''}
+                </div>
                 <h2>${escapeHtml(ex.shortTitle)}</h2>
                 <p style="font-size:0.88rem;color:#64748b;font-weight:700;margin-top:2px;">${escapeHtml(ex.title)}</p>
                 <ul class="exam-parts-list">
@@ -1118,13 +1310,13 @@
               <div style="display:flex;flex-direction:column;gap:10px;">
                 ${best ? `
                   <div class="exam-best-pill">
-                    ⭐ Điểm cao nhất của con: <strong>${best.score10}/10 điểm</strong> (${best.correctCount}/${best.totalCount} câu)
+                    ⭐ Cao nhất: <strong>${best.score10}/10 điểm</strong> (${best.correctCount}/${best.totalCount} câu) • Đã làm <strong>${doneTimes} lần</strong>
                   </div>
                 ` : `
-                  <div style="font-size:0.85rem;color:#64748b;font-weight:700;">📌 Con chưa làm đề này – Thử sức ngay nhé!</div>
+                  <div style="font-size:0.85rem;color:#64748b;font-weight:700;">📌 Con chưa nộp bài đề này – Thử sức ngay nhé!</div>
                 `}
                 <a href="${href}" class="btn-primary" data-go-exam="${ex.slug}">
-                  ✍️ Vào làm ${escapeHtml(ex.shortTitle)}
+                  ✍️ ${doneTimes > 0 ? `Làm lại ${escapeHtml(ex.shortTitle)} (Lần ${doneTimes + 1})` : `Vào làm ${escapeHtml(ex.shortTitle)}`}
                 </a>
               </div>
             </article>
@@ -1132,7 +1324,54 @@
         }).join('')}
       </div>
 
-      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px;">
+      <!-- KHUNG THỐNG KÊ SỐ LẦN LÀM & LỊCH SỬ TỪNG BÉ NGAY TRÊN TRANG CHỦ -->
+      <section class="exam-section" style="border-color:#bfdbfe;background:linear-gradient(180deg,#ffffff 0%,#f8fbff 100%);">
+        <div class="section-head">
+          <div>
+            <span class="section-badge">📜 Theo dõi học tập</span>
+            <h2 class="section-title">Số Lần Nộp Bài & Lịch Sử Của Mỗi Bé</h2>
+            <p class="section-hint">Bấm vào tên từng bé để xem chi tiết điểm số và bài làm đúng/sai của từng lần nộp!</p>
+          </div>
+          <button type="button" class="btn-secondary" data-quick-nav="lich-su">📜 Mở toàn bộ Lịch sử (${state.scores.length})</button>
+        </div>
+
+        ${students.length === 0 ? `
+          <div style="text-align:center;padding:18px 10px;color:#64748b;font-weight:700;">
+            Chưa có lượt nộp bài nào. Khi các bé bấm <strong>"Nộp bài & Chấm điểm"</strong>, số lần làm và lịch sử chi tiết từng lần của mỗi bé sẽ hiện ngay tại đây!
+          </div>
+        ` : `
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,265px),1fr));gap:12px;">
+            ${students.map((st) => `
+              <div class="q-card" style="margin-bottom:0;background:#fff;display:flex;flex-direction:column;justify-content:space-between;gap:10px;">
+                <div>
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                    <div style="font-size:1.1rem;font-weight:900;color:#0f172a;">
+                      <span style="font-size:1.45rem;margin-right:4px;">${escapeHtml(st.avatar)}</span>
+                      ${escapeHtml(st.studentName)}
+                      ${st.className ? `<span style="font-size:0.82rem;color:#64748b;">(${escapeHtml(st.className)})</span>` : ''}
+                    </div>
+                    <span style="background:#dbeafe;color:#1d4ed8;font-weight:900;font-size:0.8rem;padding:3px 10px;border-radius:999px;white-space:nowrap;">
+                      📝 ${st.totalCount} lần nộp
+                    </span>
+                  </div>
+                  <div style="margin-top:8px;font-size:0.85rem;color:#334155;font-weight:700;display:flex;flex-direction:column;gap:3px;">
+                    ${exams.map((ex) => {
+                      const cnt = st.perExamCount[ex.id] || 0;
+                      const bst = st.perExamBest[ex.id];
+                      return `<div>• ${escapeHtml(ex.shortTitle)}: <strong>${cnt} lần</strong> ${bst !== undefined ? `<span style="color:#15803d;">(Cao nhất: ${bst}/10đ)</span>` : ''}</div>`;
+                    }).join('')}
+                  </div>
+                </div>
+                <button type="button" class="btn-secondary" style="padding:8px 12px;font-size:0.86rem;width:100%;" data-open-student-hist="${escapeHtml(st.key)}">
+                  🔍 Xem ${st.totalCount} lần làm bài của ${escapeHtml(st.studentName)}
+                </button>
+              </div>
+            `).join('')}
+          </div>
+        `}
+      </section>
+
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:16px;">
         <div class="exam-card" style="background:linear-gradient(135deg,#fffbeb,#ffffff);border-color:#fde68a;">
           <div>
             <span class="exam-badge" style="background:#fef3c7;color:#b45309;">🏆 Thi đua cùng các bạn</span>
@@ -1167,6 +1406,13 @@
 
     root.querySelectorAll('[data-quick-nav]').forEach((btn) => {
       btn.addEventListener('click', () => navigate(btn.getAttribute('data-quick-nav')));
+    });
+
+    root.querySelectorAll('[data-open-student-hist]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.historyStudentFilter = btn.getAttribute('data-open-student-hist') || 'all';
+        navigate('lich-su');
+      });
     });
   }
 
@@ -1219,8 +1465,21 @@
     else if (r.score10 >= 8) titleMsg = '🌟 XUẤT SẮC LẮM! CON LÀM RẤT TỐT!';
     else if (r.score10 >= 6.5) titleMsg = '👍 KHÁ LẮM! ÔN LẠI CÂU SAI ĐỂ ĐẠT 10 NHÉ!';
 
+    const myKey = state.student ? state.student.name.trim().toLowerCase() : '';
+    const myExamCount = myKey
+      ? state.scores.filter((s) => (s.studentName || '').trim().toLowerCase() === myKey && s.examId === exam.id).length
+      : 1;
+    const myTotalCount = myKey
+      ? state.scores.filter((s) => (s.studentName || '').trim().toLowerCase() === myKey).length
+      : 1;
+
     return `
       <div class="result-banner" id="exam-result-banner">
+        <div style="margin-bottom:10px;">
+          <span class="exam-badge" style="background:#fef3c7;color:#b45309;">
+            📝 Đã lưu Lần nộp thứ ${myExamCount} của con ở ${escapeHtml(exam.shortTitle)} (Tổng cộng: ${myTotalCount} lần nộp)
+          </span>
+        </div>
         <div class="result-score-circle">
           <div class="big-score">${r.score10}</div>
           <div class="out-of">/ 10 điểm</div>
@@ -1242,8 +1501,11 @@
           <button type="button" class="btn-primary" id="btn-redo-full">
             🔄 Làm lại cả đề từ đầu
           </button>
+          <button type="button" class="btn-secondary" id="btn-go-my-history">
+            📜 Lịch Sử Của Con (${myTotalCount} lần)
+          </button>
           <button type="button" class="btn-secondary" id="btn-go-leaderboard">
-            🏆 Xem Bảng Xếp Hạng
+            🏆 Bảng Xếp Hạng
           </button>
         </div>
       </div>
@@ -1765,6 +2027,11 @@
       state.leaderboardFilter = exam.id;
       navigate('bang-xep-hang');
     });
+
+    document.getElementById('btn-go-my-history')?.addEventListener('click', () => {
+      state.historyStudentFilter = state.student ? state.student.name.trim().toLowerCase() : 'all';
+      navigate('lich-su');
+    });
   }
 
   function findItemInExam(exam, itemId) {
@@ -1967,6 +2234,11 @@
                 <div style="font-size:0.86rem;color:#475569;font-weight:800;margin-top:4px;">
                   ⏱ ${formatDuration(row.totalDuration)} • ${row.examsDoneLabel}
                 </div>
+                <div style="margin-top:8px;display:flex;justify-content:center;gap:6px;flex-wrap:wrap;">
+                  <button type="button" class="btn-speak" data-lb-open-hist="${escapeHtml(row.studentName.trim().toLowerCase())}">
+                    📜 Xem ${row.attemptCount} lần nộp bài
+                  </button>
+                </div>
               </div>
             `;
           }).join('')}
@@ -1980,7 +2252,7 @@
                 <th>Học sinh</th>
                 <th>Điểm cao nhất</th>
                 <th>Thời gian</th>
-                <th>Chi tiết</th>
+                <th>Số lần nộp & Lịch sử</th>
               </tr>
             </thead>
             <tbody>
@@ -1996,7 +2268,14 @@
                   </td>
                   <td data-label="Điểm cao nhất" style="color:#15803d;font-weight:900;font-size:1.1rem;">${row.displayScore} đ</td>
                   <td data-label="Thời gian">⏱ ${formatDuration(row.totalDuration)}</td>
-                  <td data-label="Chi tiết" style="font-size:0.88rem;color:#475569;">${escapeHtml(row.examsDoneLabel)} (${row.attemptCount} lượt làm)</td>
+                  <td data-label="Số lần nộp">
+                    <div style="display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                      <span style="font-size:0.86rem;color:#475569;">${escapeHtml(row.examsDoneLabel)}</span>
+                      <button type="button" class="btn-speak" data-lb-open-hist="${escapeHtml(row.studentName.trim().toLowerCase())}">
+                        📜 ${row.attemptCount} lần nộp
+                      </button>
+                    </div>
+                  </td>
                 </tr>
               `).join('')}
             </tbody>
@@ -2004,6 +2283,13 @@
         </div>
       `}
     `;
+
+    root.querySelectorAll('[data-lb-open-hist]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.historyStudentFilter = btn.getAttribute('data-lb-open-hist') || 'all';
+        navigate('lich-su');
+      });
+    });
 
     root.querySelectorAll('[data-lb-filter]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -2128,24 +2414,71 @@
       }
     }
 
-    const list = state.scores;
+    const { students, attemptNumberById } = computeStudentHistorySummaries();
+    if (state.historyStudentFilter !== 'all' && !students.some((s) => s.key === state.historyStudentFilter)) {
+      state.historyStudentFilter = 'all';
+    }
+    const activeStudentObj = students.find((s) => s.key === state.historyStudentFilter) || null;
+    const filteredList = state.historyStudentFilter === 'all'
+      ? state.scores
+      : state.scores.filter((s) => (s.studentName || '').trim().toLowerCase() === state.historyStudentFilter);
+
+    const exams = window.EXAMS_DATA || [];
+
     root.innerHTML = `
       <div class="exam-page-header">
         <div>
-          <h1>📜 Lịch Sử Làm Bài</h1>
+          <h1>📜 Lịch Sử & Số Lần Nộp Bài Của Mỗi Bé</h1>
           <p style="color:#475569;font-weight:700;font-size:0.93rem;">
-            Lưu toàn bộ các lần làm bài của con và các bạn. Bấm <strong>"Xem bài làm"</strong> để xem lại câu đúng/sai!
+            Chọn tên từng bé để xem tổng số lần làm, tiến độ qua từng lần nộp (Lần #1, #2, #3...) và xem lại chi tiết câu đúng/sai!
           </p>
         </div>
-        <button type="button" class="btn-secondary" id="btn-refresh-hist">🔄 Tải mới</button>
+        <button type="button" class="btn-secondary" id="btn-refresh-hist">🔄 Cập nhật</button>
       </div>
 
-      ${list.length === 0 ? `
+      ${students.length > 0 ? `
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px;">
+          <button type="button" class="nav-tab ${state.historyStudentFilter === 'all' ? 'active' : ''}" data-hist-student="all">
+            👥 Tất cả các bé (${state.scores.length} lần nộp)
+          </button>
+          ${students.map((st) => `
+            <button type="button" class="nav-tab ${state.historyStudentFilter === st.key ? 'active' : ''}" data-hist-student="${escapeHtml(st.key)}">
+              ${escapeHtml(st.avatar)} ${escapeHtml(st.studentName)} (${st.totalCount} lần)
+            </button>
+          `).join('')}
+        </div>
+      ` : ''}
+
+      ${activeStudentObj ? `
+        <div class="exam-section" style="padding:16px 18px;margin-bottom:16px;border-color:#93c5fd;background:#eff6ff;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+            <div>
+              <div style="font-size:1.2rem;font-weight:900;color:#1e3a8a;">
+                ${escapeHtml(activeStudentObj.avatar)} Hồ sơ học tập: ${escapeHtml(activeStudentObj.studentName)}
+                ${activeStudentObj.className ? `(${escapeHtml(activeStudentObj.className)})` : ''}
+                — Tổng cộng <strong>${activeStudentObj.totalCount} lần nộp bài</strong>
+              </div>
+              <div style="margin-top:6px;display:flex;gap:10px;flex-wrap:wrap;font-size:0.88rem;font-weight:800;color:#334155;">
+                ${exams.map((ex) => {
+                  const cnt = activeStudentObj.perExamCount[ex.id] || 0;
+                  const bst = activeStudentObj.perExamBest[ex.id];
+                  return `<span style="background:#fff;padding:4px 10px;border-radius:999px;border:1.5px solid #bfdbfe;">${escapeHtml(ex.badge)}: ${cnt} lần ${bst !== undefined ? `(Cao nhất ${bst}/10đ)` : ''}</span>`;
+                }).join('')}
+              </div>
+            </div>
+            <button type="button" class="btn-secondary" style="border-color:#fca5a5;color:#b91c1c;background:#fff1f2;font-size:0.84rem;padding:7px 12px;" data-del-student="${escapeHtml(activeStudentObj.studentName)}">
+              🗑️ Xoá tên mẫu/test này
+            </button>
+          </div>
+        </div>
+      ` : ''}
+
+      ${filteredList.length === 0 ? `
         <div class="table-card" style="text-align:center;padding:40px 20px;">
           <div style="font-size:2.8rem;margin-bottom:8px;">📝</div>
-          <h3 style="font-size:1.22rem;font-weight:900;color:#1e3a8a;">Chưa có lịch sử làm bài nào</h3>
-          <p style="color:#64748b;font-weight:700;margin:8px 0 18px;">Sau khi con nộp bài, kết quả và chi tiết đáp án sẽ lưu tại đây!</p>
-          <button type="button" class="btn-primary" id="btn-hist-start">✍️ Làm Đề Số 1 ngay</button>
+          <h3 style="font-size:1.22rem;font-weight:900;color:#1e3a8a;">Chưa có lịch sử nộp bài nào</h3>
+          <p style="color:#64748b;font-weight:700;margin:8px 0 18px;">Sau khi con bấm "Nộp bài & Chấm điểm", từng lần làm của con sẽ được đánh số Lần #1, #2... và lưu đầy đủ tại đây!</p>
+          <button type="button" class="btn-primary" id="btn-hist-start">✍️ Vào làm Đề Số 1 ngay</button>
         </div>
       ` : `
         <div class="table-card">
@@ -2154,36 +2487,47 @@
               <tr>
                 <th>Thời gian nộp</th>
                 <th>Học sinh</th>
-                <th>Bộ đề</th>
+                <th>Bộ đề & Lần làm</th>
                 <th>Kết quả</th>
                 <th>Thời lượng</th>
-                <th>Xem lại</th>
+                <th>Thao tác</th>
               </tr>
             </thead>
             <tbody>
-              ${list.map((att, idx) => `
-                <tr>
-                  <td data-label="Thời gian nộp" style="font-size:0.88rem;color:#64748b;">${formatDateTime(att.createdAt)}</td>
-                  <td data-label="Học sinh">
-                    <span style="font-size:1.25rem;margin-right:4px;">${escapeHtml(att.avatar || '🐶')}</span>
-                    <strong>${escapeHtml(att.studentName)}</strong>
-                  </td>
-                  <td data-label="Bộ đề">
-                    ${escapeHtml(att.examTitle)}
-                    ${att.isRetryWrong ? `<span style="font-size:0.75rem;background:#fee2e2;color:#b91c1c;padding:2px 7px;border-radius:999px;margin-left:4px;">Ôn câu sai</span>` : ''}
-                  </td>
-                  <td data-label="Kết quả">
-                    <strong style="color:${att.score10 >= 8 ? '#15803d' : '#b45309'};font-size:1.06rem;">${att.score10}/10 đ</strong>
-                    <span style="font-size:0.85rem;color:#64748b;">(${att.correctCount}/${att.totalCount})</span>
-                  </td>
-                  <td data-label="Thời lượng">⏱ ${formatDuration(att.durationSec)}</td>
-                  <td data-label="Xem lại">
-                    ${att.answers ? `
-                      <button type="button" class="btn-speak" data-view-attempt="${idx}">🔍 Xem bài làm</button>
-                    ` : '<span style="color:#94a3b8;font-size:0.85rem;">—</span>'}
-                  </td>
-                </tr>
-              `).join('')}
+              ${filteredList.map((att, idx) => {
+                const attemptNo = attemptNumberById[att.id] || 1;
+                return `
+                  <tr>
+                    <td data-label="Thời gian nộp" style="font-size:0.88rem;color:#64748b;">${formatDateTime(att.createdAt)}</td>
+                    <td data-label="Học sinh">
+                      <span style="font-size:1.25rem;margin-right:4px;">${escapeHtml(att.avatar || '🐶')}</span>
+                      <strong>${escapeHtml(att.studentName)}</strong>
+                    </td>
+                    <td data-label="Bộ đề & Lần làm">
+                      <strong>${escapeHtml(att.examTitle)}</strong>
+                      <span style="font-size:0.78rem;background:#dbeafe;color:#1d4ed8;padding:2px 8px;border-radius:999px;margin-left:5px;font-weight:900;">
+                        Lần #${attemptNo}
+                      </span>
+                      ${att.isRetryWrong ? `<span style="font-size:0.75rem;background:#fee2e2;color:#b91c1c;padding:2px 7px;border-radius:999px;margin-left:4px;">Ôn câu sai</span>` : ''}
+                    </td>
+                    <td data-label="Kết quả">
+                      <strong style="color:${att.score10 >= 8 ? '#15803d' : '#b45309'};font-size:1.06rem;">${att.score10}/10 đ</strong>
+                      <span style="font-size:0.85rem;color:#64748b;">(${att.correctCount}/${att.totalCount} câu)</span>
+                    </td>
+                    <td data-label="Thời lượng">⏱ ${formatDuration(att.durationSec)}</td>
+                    <td data-label="Thao tác">
+                      <div style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                        ${att.answers ? `
+                          <button type="button" class="btn-speak" data-view-attempt="${idx}">🔍 Xem bài làm</button>
+                        ` : ''}
+                        <button type="button" class="btn-speak" style="border-color:#fecaca;background:#fef2f2;color:#b91c1c;" data-del-attempt="${escapeHtml(att.id)}" title="Xoá lượt làm này">
+                          🗑️
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                `;
+              }).join('')}
             </tbody>
           </table>
         </div>
@@ -2192,13 +2536,39 @@
 
     document.getElementById('btn-refresh-hist')?.addEventListener('click', fetchServerScores);
     document.getElementById('btn-hist-start')?.addEventListener('click', () => navigate('de-1'));
+
+    root.querySelectorAll('[data-hist-student]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.historyStudentFilter = btn.getAttribute('data-hist-student') || 'all';
+        renderHistoryPage(root);
+      });
+    });
+
     root.querySelectorAll('[data-view-attempt]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const att = list[Number(btn.getAttribute('data-view-attempt'))];
+        const att = filteredList[Number(btn.getAttribute('data-view-attempt'))];
         if (att) {
           state.reviewAttempt = att;
           renderHistoryPage(root);
           window.scrollTo({ top: 0, behavior: 'instant' });
+        }
+      });
+    });
+
+    root.querySelectorAll('[data-del-attempt]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-del-attempt');
+        if (id && window.confirm('Anh/chị có chắc muốn xoá lượt nộp bài này không?')) {
+          deleteScoreData({ id });
+        }
+      });
+    });
+
+    root.querySelectorAll('[data-del-student]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const nm = btn.getAttribute('data-del-student');
+        if (nm && window.confirm(`Xoá toàn bộ lịch sử và điểm của "${nm}" trên bảng xếp hạng?`)) {
+          deleteScoreData({ studentName: nm });
         }
       });
     });
