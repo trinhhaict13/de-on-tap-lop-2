@@ -16,14 +16,14 @@ window.EXAMS_DATA = [
         id: 'de1-a1',
         partLabel: '🎧 Bài Nghe 1 (Câu 1)',
         title: 'Question 1: Listen and tick',
-        src: 'assets/audio/de1-q1.mp3',
+        src: 'assets/audio/de1-q1-v2.mp3',
         sectionId: 'de1-q1'
       },
       {
         id: 'de1-a2',
         partLabel: '🎧 Bài Nghe 2 (Câu 2)',
         title: 'Question 2: Listen and number',
-        src: 'assets/audio/de1-q2.mp3',
+        src: 'assets/audio/de1-q2-v2.mp3',
         sectionId: 'de1-q2'
       }
     ],
@@ -279,14 +279,14 @@ window.EXAMS_DATA = [
         id: 'de2-a1',
         partLabel: '🎧 Bài Nghe 1 (Câu 1)',
         title: 'Question 1: Listen and tick (✓) or cross (✗)',
-        src: 'assets/audio/de2-q1.mp3',
+        src: 'assets/audio/de2-q1-v2.mp3',
         sectionId: 'de2-q1'
       },
       {
         id: 'de2-a2',
         partLabel: '🎧 Bài Nghe 2 (Câu 2)',
         title: 'Question 2: Listen and number',
-        src: 'assets/audio/de2-q2.mp3',
+        src: 'assets/audio/de2-q2-v2.mp3',
         sectionId: 'de2-q2'
       }
     ],
@@ -534,14 +534,14 @@ window.EXAMS_DATA = [
         id: 'hk1-a1',
         partLabel: '🎧 Bài Nghe A.1',
         title: 'Part A.1: Listen and circle the correct letter',
-        src: 'assets/audio/hk1-ex1.m4a',
+        src: 'assets/audio/hk1-ex1-v2.mp3',
         sectionId: 'hk1-a1-sec'
       },
       {
         id: 'hk1-a2',
         partLabel: '🎧 Bài Nghe A.2',
         title: 'Part A.2: Listen and number (0–4)',
-        src: 'assets/audio/hk1-ex2.m4a',
+        src: 'assets/audio/hk1-ex2-v2.mp3',
         sectionId: 'hk1-a2-sec'
       }
     ],

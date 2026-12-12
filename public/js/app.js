@@ -265,19 +265,99 @@
     });
   }
 
-  // PHÁT ÂM TIẾNG ANH CHUẨN (TTS)
+  // PHÁT ÂM TIẾNG ANH CHUẨN (MP3 GHI ÂM SẴN + WEB SPEECH FALLBACK CHỐNG LỖI CHROME/MOBILE)
+  const ttsAudioEl = new Audio();
+  ttsAudioEl.preload = 'auto';
+  let ttsTimer = null;
+
+  function stopTtsAudio() {
+    if (ttsTimer) {
+      clearTimeout(ttsTimer);
+      ttsTimer = null;
+    }
+    try {
+      ttsAudioEl.pause();
+      ttsAudioEl.currentTime = 0;
+    } catch (_) {}
+    try {
+      if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+    } catch (_) {}
+  }
+
+  function speakViaBrowserTts(cleanText, fallbackMp3Rel) {
+    if (!('speechSynthesis' in window)) {
+      if (fallbackMp3Rel) {
+        ttsAudioEl.src = `${BASE}/${fallbackMp3Rel}`;
+        ttsAudioEl.play().catch(() => {});
+      }
+      return;
+    }
+    try {
+      window.speechSynthesis.cancel();
+      window.speechSynthesis.resume();
+    } catch (_) {}
+
+    ttsTimer = setTimeout(() => {
+      const utter = new SpeechSynthesisUtterance(cleanText);
+      window.__activeUtterance = utter; // Giữ tham chiếu chống Chrome GC thu hồi giữa chừng
+      utter.lang = 'en-US';
+      utter.rate = 0.88;
+      utter.pitch = 1.04;
+      const voices = window.speechSynthesis.getVoices();
+      const enVoice = voices.find((v) => /en[-_](US|GB)/i.test(v.lang) && /Zira|Google|Samantha|Microsoft|Natural/i.test(v.name))
+        || voices.find((v) => /^en/i.test(v.lang));
+      if (enVoice) utter.voice = enVoice;
+
+      let started = false;
+      utter.onstart = () => { started = true; };
+      utter.onerror = () => {
+        if (!started && fallbackMp3Rel) {
+          ttsAudioEl.src = `${BASE}/${fallbackMp3Rel}`;
+          ttsAudioEl.play().catch(() => {});
+        }
+      };
+
+      try {
+        window.speechSynthesis.resume();
+        window.speechSynthesis.speak(utter);
+      } catch (_) {}
+
+      // Nếu trình duyệt không có gói giọng đọc tiếng Anh (im lặng sau 450ms) -> phát file MP3 mẫu
+      if (fallbackMp3Rel) {
+        setTimeout(() => {
+          if (!started && !window.speechSynthesis.speaking) {
+            ttsAudioEl.src = `${BASE}/${fallbackMp3Rel}`;
+            ttsAudioEl.play().catch(() => {});
+          }
+        }, 450);
+      }
+    }, 70);
+  }
+
   function speakEnglish(text) {
-    if (!('speechSynthesis' in window) || !text) return;
-    window.speechSynthesis.cancel();
-    const utter = new SpeechSynthesisUtterance(text);
-    utter.lang = 'en-US';
-    utter.rate = 0.86;
-    utter.pitch = 1.05;
-    const voices = window.speechSynthesis.getVoices();
-    const enVoice = voices.find((v) => /en[-_](US|GB)/i.test(v.lang) && /Google|Samantha|Microsoft|Natural/i.test(v.name))
-      || voices.find((v) => /^en/i.test(v.lang));
-    if (enVoice) utter.voice = enVoice;
-    window.speechSynthesis.speak(utter);
+    const clean = String(text || '').trim();
+    if (!clean) return;
+
+    // Tạm dừng băng bài nghe chính nếu đang chạy để không đè tiếng
+    if (state.audioPlaying) {
+      state.audioEl.pause();
+    }
+    stopTtsAudio();
+
+    const map = window.TTS_AUDIO_MAP || {};
+    const directMp3 = map[clean];
+    if (directMp3) {
+      ttsAudioEl.src = `${BASE}/${directMp3}`;
+      ttsAudioEl.currentTime = 0;
+      ttsAudioEl.play().catch(() => {
+        speakViaBrowserTts(clean, null);
+      });
+      return;
+    }
+
+    // Trường hợp câu cá nhân hóa tên bé ("My name is Minh Khang")
+    const alexFallback = map['My name is Alex'] || null;
+    speakViaBrowserTts(clean, alexFallback);
   }
   window.appSpeak = speakEnglish;
 
@@ -326,7 +406,8 @@
   }
 
   function navigate(route, push = true) {
-    stopAudio();
+    stopAudio(true);
+    stopTtsAudio();
     clearExamTimer();
     state.reviewAttempt = null;
     state.route = VALID_ROUTES.includes(route) ? route : 'home';
@@ -408,45 +489,97 @@
     }, 1000);
   }
 
-  // AUDIO DOCK LOGIC
+  // AUDIO DOCK LOGIC (CHỐNG LỖI NGHẼN BUFFER / ABORT KHI CHUYỂN TAB & TỰ KHÔI PHỤC KHI PLAY)
+  let activeTrackSrc = '';
+  let isSeekingSlider = false;
+
+  function getActiveTrackObj() {
+    const exam = getExamBySlug(state.route);
+    if (!exam || !exam.audios || exam.audios.length === 0) return null;
+    return exam.audios.find((a) => a.id === state.activeAudioId) || exam.audios[0];
+  }
+
+  function safePlayExamAudio() {
+    stopTtsAudio();
+    const track = getActiveTrackObj();
+    if (!track) return;
+    const targetUrl = `${BASE}/${track.src}`;
+    if (!activeTrackSrc || activeTrackSrc !== targetUrl || state.audioEl.error || state.audioEl.networkState === 3) {
+      activeTrackSrc = targetUrl;
+      state.audioEl.src = targetUrl;
+      state.audioEl.load();
+    }
+    state.audioEl.playbackRate = state.audioSlow ? 0.85 : 1.0;
+    const p = state.audioEl.play();
+    if (p && typeof p.catch === 'function') {
+      p.catch(() => {
+        // Tự nạp lại stream và phát lại nếu request trước đó bị trình duyệt hủy giữa chừng
+        state.audioEl.src = targetUrl;
+        state.audioEl.load();
+        state.audioEl.playbackRate = state.audioSlow ? 0.85 : 1.0;
+        state.audioEl.play().catch(() => {});
+      });
+    }
+  }
+
   function loadAudioTrack(trackObj, autoPlay = false) {
     if (!trackObj) return;
-    const isSame = state.activeAudioId === trackObj.id;
+    const targetUrl = `${BASE}/${trackObj.src}`;
+    const isSame = state.activeAudioId === trackObj.id && activeTrackSrc === targetUrl && !state.audioEl.error;
     state.activeAudioId = trackObj.id;
     if (!isSame) {
       state.audioEl.pause();
-      state.audioEl.src = `./${trackObj.src}`;
+      activeTrackSrc = targetUrl;
+      state.audioEl.src = targetUrl;
       state.audioEl.load();
       state.audioEl.playbackRate = state.audioSlow ? 0.85 : 1.0;
       state.audioCurrentTime = 0;
       state.audioDuration = 0;
     }
     state.audioDockCollapsed = false;
-    if (autoPlay) {
-      state.audioEl.play().catch(() => {});
+    if (!document.querySelector('.audio-dock-card')) {
+      renderStickyAudioDock();
+    } else {
+      syncAudioDockStateDOM();
+      updateAudioProgressDOM();
     }
-    renderStickyAudioDock();
     syncSectionAudioButtons();
+    if (autoPlay) {
+      safePlayExamAudio();
+    }
   }
 
   function togglePlayAudio() {
-    if (!state.audioEl.src) return;
-    if (state.audioEl.paused) {
+    const track = getActiveTrackObj();
+    if (!track) return;
+    if (state.audioEl.paused || state.audioEl.ended) {
       state.audioDockCollapsed = false;
-      state.audioEl.playbackRate = state.audioSlow ? 0.85 : 1.0;
-      state.audioEl.play().catch(() => {});
+      syncAudioDockStateDOM();
+      safePlayExamAudio();
     } else {
       state.audioEl.pause();
     }
   }
 
-  function stopAudio() {
-    state.audioEl.pause();
+  function stopAudio(resetTrack = false) {
+    try {
+      state.audioEl.pause();
+    } catch (_) {}
     state.audioPlaying = false;
+    if (resetTrack) {
+      state.activeAudioId = null;
+      activeTrackSrc = '';
+      state.audioCurrentTime = 0;
+      state.audioDuration = 0;
+      try {
+        state.audioEl.removeAttribute('src');
+        state.audioEl.load();
+      } catch (_) {}
+    }
   }
 
   function seekAudioBy(deltaSec) {
-    if (!state.audioEl.src) return;
+    if (!activeTrackSrc) return;
     const dur = isFinite(state.audioEl.duration) ? state.audioEl.duration : 9999;
     state.audioEl.currentTime = Math.max(0, Math.min(dur, (state.audioEl.currentTime || 0) + deltaSec));
   }
@@ -454,25 +587,58 @@
   function toggleAudioSpeed() {
     state.audioSlow = !state.audioSlow;
     state.audioEl.playbackRate = state.audioSlow ? 0.85 : 1.0;
-    renderStickyAudioDock();
+    syncAudioDockStateDOM();
+  }
+
+  function syncAudioDockStateDOM() {
+    const card = document.querySelector('.audio-dock-card');
+    if (!card) {
+      renderStickyAudioDock();
+      return;
+    }
+    card.classList.toggle('is-playing', state.audioPlaying);
+    card.classList.toggle('compact', state.audioDockCollapsed);
+
+    const playBtn = document.getElementById('dock-play-btn');
+    if (playBtn) {
+      playBtn.textContent = state.audioPlaying ? '⏸ DỪNG NGAY' : '▶ BẤM NGHE';
+    }
+
+    const speedBtn = document.getElementById('dock-speed-btn');
+    if (speedBtn) {
+      speedBtn.classList.toggle('speed-slow', state.audioSlow);
+      speedBtn.textContent = state.audioSlow ? '🐢 0.85x' : '🐇 1x';
+    }
+
+    const toggleBtn = document.getElementById('dock-collapse-toggle');
+    if (toggleBtn) {
+      toggleBtn.innerHTML = `
+        <span class="lbl-desktop">${state.audioDockCollapsed ? 'Mở thanh nghe ▾' : 'Thu gọn ▴'}</span>
+        <span class="lbl-mobile">${state.audioDockCollapsed ? 'Nghe ▾' : 'Ẩn ▴'}</span>
+      `;
+    }
+
+    document.querySelectorAll('[data-pick-audio]').forEach((btn) => {
+      btn.classList.toggle('active', btn.getAttribute('data-pick-audio') === state.activeAudioId);
+    });
   }
 
   state.audioEl.addEventListener('play', () => {
     state.audioPlaying = true;
     state.audioDockCollapsed = false;
-    renderStickyAudioDock();
+    syncAudioDockStateDOM();
     syncSectionAudioButtons();
   });
 
   state.audioEl.addEventListener('pause', () => {
     state.audioPlaying = false;
-    renderStickyAudioDock();
+    syncAudioDockStateDOM();
     syncSectionAudioButtons();
   });
 
   state.audioEl.addEventListener('ended', () => {
     state.audioPlaying = false;
-    renderStickyAudioDock();
+    syncAudioDockStateDOM();
     syncSectionAudioButtons();
   });
 
@@ -481,16 +647,25 @@
     updateAudioProgressDOM();
   });
 
+  state.audioEl.addEventListener('durationchange', () => {
+    if (isFinite(state.audioEl.duration) && state.audioEl.duration > 0) {
+      state.audioDuration = state.audioEl.duration;
+      updateAudioProgressDOM();
+    }
+  });
+
   state.audioEl.addEventListener('timeupdate', () => {
     state.audioCurrentTime = state.audioEl.currentTime || 0;
-    state.audioDuration = state.audioEl.duration || state.audioDuration || 0;
+    if (isFinite(state.audioEl.duration) && state.audioEl.duration > 0) {
+      state.audioDuration = state.audioEl.duration;
+    }
     updateAudioProgressDOM();
   });
 
   function updateAudioProgressDOM() {
     const slider = document.getElementById('dock-seek-slider');
     const timeTxt = document.getElementById('dock-time-txt');
-    if (slider && state.audioDuration > 0) {
+    if (slider && state.audioDuration > 0 && !isSeekingSlider) {
       slider.max = String(Math.floor(state.audioDuration * 10));
       slider.value = String(Math.floor(state.audioCurrentTime * 10));
     }
@@ -619,18 +794,31 @@
     document.getElementById('dock-forward-btn')?.addEventListener('click', () => seekAudioBy(5));
     document.getElementById('dock-restart-btn')?.addEventListener('click', () => {
       state.audioEl.currentTime = 0;
-      state.audioEl.play().catch(() => {});
+      safePlayExamAudio();
     });
     document.getElementById('dock-speed-btn')?.addEventListener('click', toggleAudioSpeed);
     document.getElementById('dock-collapse-toggle')?.addEventListener('click', () => {
       state.manualDockToggle = true;
       state.audioDockCollapsed = !state.audioDockCollapsed;
-      renderStickyAudioDock();
+      syncAudioDockStateDOM();
     });
-    document.getElementById('dock-seek-slider')?.addEventListener('input', (e) => {
-      const val = Number(e.target.value) / 10;
-      if (isFinite(val)) state.audioEl.currentTime = val;
-    });
+    const seekEl = document.getElementById('dock-seek-slider');
+    if (seekEl) {
+      seekEl.addEventListener('pointerdown', () => { isSeekingSlider = true; });
+      seekEl.addEventListener('pointerup', () => { isSeekingSlider = false; });
+      seekEl.addEventListener('change', () => { isSeekingSlider = false; });
+      seekEl.addEventListener('input', (e) => {
+        const val = Number(e.target.value) / 10;
+        if (isFinite(val)) {
+          state.audioCurrentTime = val;
+          state.audioEl.currentTime = val;
+          const timeTxt = document.getElementById('dock-time-txt');
+          if (timeTxt) {
+            timeTxt.textContent = `${formatAudioTime(val)} / ${formatAudioTime(state.audioDuration)}`;
+          }
+        }
+      });
+    }
   }
 
   // HEADER & NAV
